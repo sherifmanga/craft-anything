@@ -32,32 +32,50 @@ jobs:
       - name: Rust version
         run: rustc --version | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: B3 release build under 1900M one job
+      - name: B4 release build under 3G cap
         continue-on-error: true
         run: |
           set +e
           CARGO=$(which cargo)
-          TARGET="$PWD/target-br"
-          sudo systemd-run --scope --collect \
-            --setenv=HOME=/home/runner \
-            --setenv=CARGO_HOME=/home/runner/.cargo \
-            --setenv=RUSTUP_HOME=/home/runner/.rustup \
-            --setenv=CARGO_TARGET_DIR="$TARGET" \
-            --setenv=CARGO_BUILD_JOBS=1 \
-            --setenv=PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
-            -p MemoryAccounting=yes -p MemoryMax=1900M -p MemorySwapMax=0 \
-            -- /usr/bin/time -v "$CARGO" build --release --workspace > /tmp/rel.log 2>&1
-          rc=$?
+          TARGET="$PWD/target-b4"
+          sudo env CARGO="$CARGO" TARGET="$TARGET" bash -s > /tmp/rel4.log 2>&1 <<'EOS'
+          set +e
+          CG=/sys/fs/cgroup/memtest-b4
+          if ! mkdir -p "$CG"; then echo "CGROUP_CREATE_FAILED"; exit 3; fi
+          echo 3G > "$CG/memory.max" || echo "memory.max write failed"
+          echo 0 > "$CG/memory.swap.max" 2>/dev/null || echo "swap.max not writable"
+          echo $$ > "$CG/cgroup.procs" || echo "cgroup.procs write failed"
+          rm -f /tmp/mem.samples
+          touch /tmp/sampling
+          ( while [ -f /tmp/sampling ]; do cat "$CG/memory.current" >> /tmp/mem.samples 2>/dev/null; sleep 0.2; done ) &
+          SAMPLER=$!
+          export CARGO_TARGET_DIR="$TARGET"
+          export CARGO_BUILD_JOBS=1
+          export HOME=/home/runner
+          export CARGO_HOME=/home/runner/.cargo
+          export RUSTUP_HOME=/home/runner/.rustup
+          export PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+          /usr/bin/time -v "$CARGO" build --release --workspace
+          echo "CARGO_EXIT=$?"
+          rm -f /tmp/sampling
+          wait $SAMPLER 2>/dev/null
+          echo "--- memory.peak ---"
+          cat "$CG/memory.peak" 2>/dev/null || echo "no memory.peak"
+          echo "--- memory.events ---"
+          cat "$CG/memory.events" 2>/dev/null || echo "no memory.events"
+          echo "--- sampler max bytes ---"
+          sort -n /tmp/mem.samples 2>/dev/null | tail -1
+          echo "--- sampler sample count ---"
+          wc -l < /tmp/mem.samples 2>/dev/null
+          EOS
           {
-            echo '### B3: cargo build --release --workspace under 1900M, CARGO_BUILD_JOBS=1'
+            echo '### B4: cargo build --release --workspace under MemoryMax=3G, CARGO_BUILD_JOBS=1'
             echo '```'
-            echo "exit=$rc"
-            grep -E 'Maximum resident set size|Elapsed \(wall clock\)|Percent of CPU' /tmp/rel.log
+            grep -E 'CARGO_EXIT|Maximum resident set size|Elapsed \(wall clock\)|Percent of CPU|CGROUP_CREATE_FAILED' /tmp/rel4.log
+            sed -n '/--- memory.peak ---/,$p' /tmp/rel4.log
             echo '--- last crates compiling ---'
-            grep -E 'Compiling ' /tmp/rel.log | tail -6
-            grep -E 'Finished|^error|Terminated|Killed|signal' /tmp/rel.log | tail -6
-            echo '--- tail ---'
-            tail -15 /tmp/rel.log
+            grep -E 'Compiling ' /tmp/rel4.log | tail -6
+            grep -E 'Finished|^error|Killed|signal' /tmp/rel4.log | tail -6
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
