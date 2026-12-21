@@ -32,34 +32,12 @@ jobs:
       - name: Rust version
         run: rustc --version | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: D cargo test workspace
-        continue-on-error: true
-        run: |
-          set +e
-          /usr/bin/time -v cargo test --workspace --no-fail-fast > /tmp/d.log 2>&1
-          rc=$?
-          {
-            echo '### D: cargo test --workspace'
-            echo '```'
-            echo "exit=$rc"
-            grep -E '^test result:' /tmp/d.log
-            echo "--- totals ---"
-            grep -oE 'test result: [a-z]+\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored' /tmp/d.log | awk '{p+=$4; f+=$6; i+=$8; n++} END{print "binaries="n, "passed="p, "failed="f, "ignored="i}'
-            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' /tmp/d.log
-            echo "--- failures ---"
-            grep -E '^(failures:|    [a-z_0-9:]+$)' /tmp/d.log | head -40
-            echo "--- tail ---"
-            tail -20 /tmp/d.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-
-      - name: B2 build under 1900M with one job
+      - name: B3 release build under 1900M one job
         continue-on-error: true
         run: |
           set +e
           CARGO=$(which cargo)
-          TARGET="$PWD/target-b"
+          TARGET="$PWD/target-br"
           sudo systemd-run --scope --collect \
             --setenv=HOME=/home/runner \
             --setenv=CARGO_HOME=/home/runner/.cargo \
@@ -68,16 +46,18 @@ jobs:
             --setenv=CARGO_BUILD_JOBS=1 \
             --setenv=PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
             -p MemoryAccounting=yes -p MemoryMax=1900M -p MemorySwapMax=0 \
-            -- /usr/bin/time -v "$CARGO" build --workspace > /tmp/b2.log 2>&1
+            -- /usr/bin/time -v "$CARGO" build --release --workspace > /tmp/rel.log 2>&1
           rc=$?
           {
-            echo '### B2: build under 1900M cap, CARGO_BUILD_JOBS=1'
+            echo '### B3: cargo build --release --workspace under 1900M, CARGO_BUILD_JOBS=1'
             echo '```'
             echo "exit=$rc"
-            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' /tmp/b2.log
-            grep -E 'Finished|error|Terminated|Killed|signal' /tmp/b2.log | tail -8
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)|Percent of CPU' /tmp/rel.log
+            echo '--- last crates compiling ---'
+            grep -E 'Compiling ' /tmp/rel.log | tail -6
+            grep -E 'Finished|^error|Terminated|Killed|signal' /tmp/rel.log | tail -6
             echo '--- tail ---'
-            tail -20 /tmp/b2.log
+            tail -15 /tmp/rel.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
