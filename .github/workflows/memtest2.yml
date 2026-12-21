@@ -32,71 +32,7 @@ jobs:
       - name: Rust version
         run: rustc --version | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: B build under 1900M cap
-        continue-on-error: true
-        run: |
-          set +e
-          CARGO=$(which cargo)
-          TARGET="$PWD/target-b"
-          run_capped() {
-            sudo systemd-run --scope --collect \
-              --setenv=HOME=/home/runner \
-              --setenv=CARGO_HOME=/home/runner/.cargo \
-              --setenv=RUSTUP_HOME=/home/runner/.rustup \
-              --setenv=CARGO_TARGET_DIR="$TARGET" \
-              --setenv=PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
-              -p MemoryAccounting=yes "$@" \
-              -- /usr/bin/time -v "$CARGO" build --workspace
-          }
-          run_capped -p MemoryMax=1900M -p MemorySwapMax=0 > /tmp/b.log 2>&1
-          rc=$?
-          variant="MemoryMax=1900M MemorySwapMax=0"
-          if grep -qi 'Failed to set unit properties' /tmp/b.log; then
-            variant="MemoryMax=1900M only"
-            run_capped -p MemoryMax=1900M > /tmp/b.log 2>&1
-            rc=$?
-          fi
-          {
-            echo '### B: build under 1900M cap'
-            echo "variant: $variant"
-            echo '```'
-            echo "exit=$rc"
-            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' /tmp/b.log
-            tail -25 /tmp/b.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-
-      - name: C per crate under the cap
-        continue-on-error: true
-        run: |
-          set +e
-          CARGO=$(which cargo)
-          TARGET="$PWD/target-b"
-          echo '### C: per-crate builds under the cap' >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          for c in craft-anything-platform craft-anything-evidence craft-anything-formats craft-anything-disasm craft-anything-js craft-anything-analysis craft-anything-engine craft-anything-engines craft-anything-ai craft-anything-mcp craft-anything-setup craft-anything-testkit craft-anything-cli xtask; do
-            sudo systemd-run --scope --collect \
-              --setenv=HOME=/home/runner \
-              --setenv=CARGO_HOME=/home/runner/.cargo \
-              --setenv=RUSTUP_HOME=/home/runner/.rustup \
-              --setenv=CARGO_TARGET_DIR="$TARGET" \
-              --setenv=PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
-              -p MemoryAccounting=yes -p MemoryMax=1900M \
-              -- /usr/bin/time -v "$CARGO" build -p "$c" > "/tmp/c-$c.log" 2>&1
-            rc=$?
-            rss=$(grep -m1 'Maximum resident set size' "/tmp/c-$c.log" || echo 'no time line')
-            echo "$c exit=$rc $rss" >> "$GITHUB_STEP_SUMMARY"
-            if [ $rc -ne 0 ]; then
-              echo "--- tail $c ---" >> "$GITHUB_STEP_SUMMARY"
-              tail -10 "/tmp/c-$c.log" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-
       - name: D cargo test workspace
-        if: always()
         continue-on-error: true
         run: |
           set +e
@@ -107,8 +43,41 @@ jobs:
             echo '```'
             echo "exit=$rc"
             grep -E '^test result:' /tmp/d.log
+            echo "--- totals ---"
+            grep -oE 'test result: [a-z]+\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored' /tmp/d.log | awk '{p+=$4; f+=$6; i+=$8; n++} END{print "binaries="n, "passed="p, "failed="f, "ignored="i}'
             grep -E 'Maximum resident set size|Elapsed \(wall clock\)' /tmp/d.log
-            tail -25 /tmp/d.log
+            echo "--- failures ---"
+            grep -E '^(failures:|    [a-z_0-9:]+$)' /tmp/d.log | head -40
+            echo "--- tail ---"
+            tail -20 /tmp/d.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: B2 build under 1900M with one job
+        continue-on-error: true
+        run: |
+          set +e
+          CARGO=$(which cargo)
+          TARGET="$PWD/target-b"
+          sudo systemd-run --scope --collect \
+            --setenv=HOME=/home/runner \
+            --setenv=CARGO_HOME=/home/runner/.cargo \
+            --setenv=RUSTUP_HOME=/home/runner/.rustup \
+            --setenv=CARGO_TARGET_DIR="$TARGET" \
+            --setenv=CARGO_BUILD_JOBS=1 \
+            --setenv=PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
+            -p MemoryAccounting=yes -p MemoryMax=1900M -p MemorySwapMax=0 \
+            -- /usr/bin/time -v "$CARGO" build --workspace > /tmp/b2.log 2>&1
+          rc=$?
+          {
+            echo '### B2: build under 1900M cap, CARGO_BUILD_JOBS=1'
+            echo '```'
+            echo "exit=$rc"
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' /tmp/b2.log
+            grep -E 'Finished|error|Terminated|Killed|signal' /tmp/b2.log | tail -8
+            echo '--- tail ---'
+            tail -20 /tmp/b2.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
