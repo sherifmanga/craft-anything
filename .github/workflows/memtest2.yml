@@ -32,17 +32,17 @@ jobs:
       - name: Rust version
         run: rustc --version | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: B4 release build under 3G cap
+      - name: B5 release build under 6G cap
         continue-on-error: true
         run: |
           set +e
           CARGO=$(which cargo)
-          TARGET="$PWD/target-b4"
-          sudo env CARGO="$CARGO" TARGET="$TARGET" bash -s > /tmp/rel4.log 2>&1 <<'EOS'
+          TARGET="$PWD/target-b5"
+          sudo env CARGO="$CARGO" TARGET="$TARGET" bash -s > /tmp/rel5.log 2>&1 <<'EOS'
           set +e
-          CG=/sys/fs/cgroup/memtest-b4
+          CG=/sys/fs/cgroup/memtest-b5
           if ! mkdir -p "$CG"; then echo "CGROUP_CREATE_FAILED"; exit 3; fi
-          echo 3G > "$CG/memory.max" || echo "memory.max write failed"
+          echo 6G > "$CG/memory.max" || echo "memory.max write failed"
           echo 0 > "$CG/memory.swap.max" 2>/dev/null || echo "swap.max not writable"
           echo $$ > "$CG/cgroup.procs" || echo "cgroup.procs write failed"
           rm -f /tmp/mem.samples
@@ -69,13 +69,13 @@ jobs:
           wc -l < /tmp/mem.samples 2>/dev/null
           EOS
           {
-            echo '### B4: cargo build --release --workspace under MemoryMax=3G, CARGO_BUILD_JOBS=1'
+            echo '### B5: cargo build --release --workspace under MemoryMax=6G, CARGO_BUILD_JOBS=1'
             echo '```'
-            grep -E 'CARGO_EXIT|Maximum resident set size|Elapsed \(wall clock\)|Percent of CPU|CGROUP_CREATE_FAILED' /tmp/rel4.log
-            sed -n '/--- memory.peak ---/,$p' /tmp/rel4.log
+            grep -E 'CARGO_EXIT|Maximum resident set size|Elapsed \(wall clock\)|Percent of CPU|CGROUP_CREATE_FAILED' /tmp/rel5.log
+            sed -n '/--- memory.peak ---/,$p' /tmp/rel5.log
             echo '--- last crates compiling ---'
-            grep -E 'Compiling ' /tmp/rel4.log | tail -6
-            grep -E 'Finished|^error|Killed|signal' /tmp/rel4.log | tail -6
+            grep -E 'Compiling ' /tmp/rel5.log | tail -6
+            grep -E 'Finished|^error|Killed|signal' /tmp/rel5.log | tail -6
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
