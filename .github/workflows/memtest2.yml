@@ -1,0 +1,115 @@
+name: memory-experiment
+
+on:
+  push:
+    branches: [memtest]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment
+        run: |
+          {
+            echo '### Environment'
+            echo '```'
+            nproc
+            free -m
+            df -h /
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust version
+        run: rustc --version | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: A baseline build no cap
+        run: |
+          set +e
+          /usr/bin/time -v cargo build --workspace > /tmp/a.log 2>&1
+          rc=$?
+          {
+            echo '### A: cargo build --workspace (no memory cap)'
+            echo '```'
+            echo "exit=$rc"
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' /tmp/a.log
+            tail -20 /tmp/a.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "A_EXIT=$rc" >> "$GITHUB_ENV"
+
+      - name: B build under 1900M cgroup cap
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target-b"
+          {
+            echo '### B: build under MemoryMax=1900M'
+            echo '```'
+            nproc
+            free -m
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          sudo -E systemd-run --scope --wait --collect \
+            -p MemoryAccounting=yes -p MemoryMax=1900M -p MemorySwapMax=0 \
+            -- "$(which cargo)" build --workspace > /tmp/b.log 2>&1
+          rc=$?
+          variant="MemoryMax=1900M MemorySwapMax=0"
+          if grep -qi 'Failed to set unit properties' /tmp/b.log; then
+            variant="MemoryMax=1900M only (MemorySwapMax rejected by this systemd)"
+            sudo -E systemd-run --scope --wait --collect \
+              -p MemoryAccounting=yes -p MemoryMax=1900M \
+              -- "$(which cargo)" build --workspace > /tmp/b.log 2>&1
+            rc=$?
+          fi
+          {
+            echo "variant: $variant"
+            echo '```'
+            echo "exit=$rc"
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' /tmp/b.log
+            tail -40 /tmp/b.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "B_EXIT=$rc" >> "$GITHUB_ENV"
+
+      - name: C per crate under the cap
+        if: env.B_EXIT != '0'
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target-b"
+          echo '### C: per-crate builds under the cap' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          for c in craft-anything-platform craft-anything-evidence craft-anything-formats craft-anything-disasm craft-anything-js craft-anything-analysis craft-anything-engine craft-anything-engines craft-anything-ai craft-anything-mcp craft-anything-setup craft-anything-testkit craft-anything-cli xtask; do
+            sudo -E systemd-run --scope --wait --collect -p MemoryAccounting=yes -p MemoryMax=1900M \
+              -- "$(which cargo)" build -p "$c" > "/tmp/c-$c.log" 2>&1
+            rc=$?
+            rss=$(grep -m1 'Maximum resident set size' "/tmp/c-$c.log" || echo 'no time line')
+            echo "$c exit=$rc $rss" >> "$GITHUB_STEP_SUMMARY"
+            if [ $rc -ne 0 ]; then
+              echo "--- failure tail for $c ---" >> "$GITHUB_STEP_SUMMARY"
+              tail -15 "/tmp/c-$c.log" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: D cargo test workspace
+        run: |
+          set +e
+          /usr/bin/time -v cargo test --workspace --no-fail-fast > /tmp/d.log 2>&1
+          rc=$?
+          {
+            echo '### D: cargo test --workspace'
+            echo '```'
+            echo "exit=$rc"
+            grep -E '^test result:' /tmp/d.log
+            grep -E 'Maximum resident set size' /tmp/d.log
+            tail -30 /tmp/d.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
